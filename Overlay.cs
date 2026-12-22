@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Reflection;
 using System.Drawing;
@@ -62,26 +62,45 @@ class Overlay{
  double score=(xy-sx*sy/k)/Math.Sqrt((xx-sx*sx/k)*(yy-sy*sy/k));
  if(score>0.55&&score>best){n=m.id;best=score;}}
  return n;}
- void Reset(){gen++;last=null;zero=f=null;model=null;state="等待新画面";box.Invalidate();}
+ bool collecting;
+ List<double[]> samples=new List<double[]>();
+ void Clear(string why){zero=f=null;collecting=false;samples.Clear();state=why;}
+ void Begin(){gen++;Clear("保持空载，正在采样");collecting=true;stamp=clock.ElapsedMilliseconds;box.Invalidate();}
+ void Accept(double[] val){
+ stamp=clock.ElapsedMilliseconds;
+ if(val==null||Array.Exists(val,v=>double.IsNaN(v)||double.IsInfinity(v))){Clear("图像异常，请检查后重新清零");return;}
+ if(zero==null){
+ if(!collecting){state="请空载，右键选择空载清零";return;}
+ samples.Add(val);if(samples.Count>24)samples.RemoveAt(0);
+ state="保持空载 "+samples.Count+"/24";
+ if(samples.Count<24)return;
+ double[] b=new double[3];
+ for(int j=0;j<3;j++){
+ double[] a=samples.ConvertAll(v=>v[j]).ToArray();Array.Sort(a);
+ if(a[21]-a[2]>(j==2?0.6:0.10)){state="读数不稳，保持空载";return;}
+ b[j]=(a[11]+a[12])/2;}
+ zero=b;collecting=false;samples.Clear();}
+ f=val;}
+ void Reset(){Clear("等待新画面");gen++;last=null;zero=f=null;model=null;state="等待新画面";box.Invalidate();}
  public async void Update(){
  if(box.IsDisposed||busy)return;
  if(!box.Visible||box.Image==null){if(last!=null)Reset();return;}
- if(last==box.Image){if(f!=null&&clock.ElapsedMilliseconds-stamp>950){state="画面暂停";f=null;zero=null;box.Invalidate();}return;}
+ if((collecting||zero!=null)&&clock.ElapsedMilliseconds-stamp>950){Clear("画面暂停，请重新清零");box.Invalidate();}if(last==box.Image)return;
  last=box.Image;var im=last as Bitmap;int ticket=gen;busy=true;
  try{
- if(im==null||im.Width!=640||im.Height!=480){state="需要 640×480 原图";f=null;return;}
+ if(im==null||im.Width!=640||im.Height!=480){Clear("需要 640×480 原图");return;}
  var data=Gray(im);int n=manual==0?Identify(data):manual;
- if(n==0){f=zero=null;state="未识别传感器";return;}
- var m=models[n-1];if(model!=m){model=m;zero=null;f=null;}
+ if(n==0){Clear("未识别传感器");return;}
+ var m=models[n-1];if(model!=m){model=m;Clear("请空载清零");}
  var val=await Task.Run(()=>m.Predict(m.Resize(data),true));
- if(gen==ticket){f=val;stamp=clock.ElapsedMilliseconds;state="图像超出模型范围";}}
- catch(Exception){f=null;state="图像读取失败";}
+ if(gen==ticket){Accept(val);}}
+ catch(Exception){Clear("图像读取失败");}
  finally{busy=false;if(!box.IsDisposed)box.Invalidate();}}
  void Menu(object sender,MouseEventArgs e){
  if(e.Button!=MouseButtons.Right)return;
  var c=new ContextMenuStrip();
- c.Items.Add("以当前预测清零",null,(o,a)=>{if(f!=null)zero=(double[])f.Clone();box.Invalidate();}).Enabled=f!=null;
- c.Items.Add("恢复原始预测",null,(o,a)=>{zero=null;box.Invalidate();});
+ c.Items.Add("空载清零（24帧）",null,(o,a)=>Begin()).Enabled=model!=null;
+ c.Items.Add("清除基线并停止显示",null,(o,a)=>Reset());
  c.Items.Add(hidden?"显示测力":"隐藏测力",null,(o,a)=>{hidden=!hidden;box.Invalidate();});
  for(int i=0;i<=2;i++){int n=i;c.Items.Add((i==manual?"✓  ":"    ")+(i==0?"自动匹配":"固定传感器 "+i),null,(o,a)=>{manual=n;Reset();});}
  c.Closed+=(o,a)=>c.Dispose();c.Show(box,e.Location);}
@@ -95,11 +114,11 @@ class Overlay{
  using(var pen=new Pen(Color.Cyan,5))
  using(var cap=new AdjustableArrowCap(4,5)){
  g.FillRectangle(bg,0,0,640,36);
- if(f==null)g.DrawString("TacTip  ·  "+state+"   |   右键设置",font,Brushes.White,10,5);
+ if(f==null)g.DrawString((model==null?"TacTip":"S"+model.id)+"  ·  "+state+"   |   右键设置",font,Brushes.White,10,5);
  else{
  double x=f[0],y=f[1],z=f[2];if(zero!=null){x-=zero[0];y-=zero[1];z-=zero[2];}
  double t=Math.Sqrt(x*x+y*y),mag=Math.Sqrt(t*t+z*z);
- string title=string.Format(CultureInfo.InvariantCulture,"S{0}  {1}   Fx {2:+0.000;-0.000;0.000}   Fy {3:+0.000;-0.000;0.000}   Fz {4:+0.000;-0.000;0.000} N     右键设置",model.id,zero==null?"估计":"相对",x,y,z);
+ string title=string.Format(CultureInfo.InvariantCulture,"S{0}  {1}   Fx {2:+0.000;-0.000;0.000}   Fy {3:+0.000;-0.000;0.000}   Fz {4:+0.000;-0.000;0.000} N     右键设置",model.id,"相对",x,y,z);
  g.DrawString(title,font,Brushes.White,10,5);
  g.FillRectangle(bg,0,441,640,39);
  g.DrawString(string.Format(CultureInfo.InvariantCulture,"|F| {0:F3} N    XY {1:F3} N    +X →  +Y ↑    Fz 低可信",mag,t),font,Brushes.White,10,448);
@@ -126,7 +145,7 @@ class Start {
  if(desk==null)return;
  var a=Get(desk,"picA");var b=Get(desk,"picB");if(a==null||b==null){desk=null;return;}
  views.Add(new Overlay(a));views.Add(new Overlay(b));
- desk.Text+="  ·  TacTip V3.1";
+ desk.Text+="  ·  TacTip V3.1 · ZeroFix";
  }
  foreach(var o in views)o.Update();
  }catch(Exception ex){timer.Stop();MessageBox.Show("测力层未启动 "+ex.Message);}
